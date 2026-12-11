@@ -7,7 +7,6 @@ log:
   level: info
 
 runner:
-  file: .runner
   # One build at a time: a kernel build uses every core and most of the RAM.
   capacity: 1
   # Longer than the workflow's timeout-minutes (5 h).

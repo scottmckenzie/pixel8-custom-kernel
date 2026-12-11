@@ -103,7 +103,7 @@ A pull mirror of this repo on Forgejo runs `.forgejo/workflows/build-kernel.yml`
 
 Setup on the build PC (Ubuntu, x86_64, about 150 GB free for the cached trees):
 
-1. On Forgejo, open the mirror's Settings -> Actions -> Runners and create a registration token. Registering at repo level means the runner only takes this repo's jobs.
-2. Run `forgejo-runner/setup-runner.sh` as a user with sudo and paste the token when asked. It installs podman and `forgejo-runner`, creates a `runner` user with rootless podman, and starts `forgejo-runner.service` at boot. Set `BUILD_DIR` to keep the cache somewhere other than `/home/runner/kernel-build`.
+1. On Forgejo, open the mirror's Settings -> Actions -> Runners and choose Create new runner. Note the UUID and token it shows. Creating it at repo level means the runner only takes this repo's jobs.
+2. Run `forgejo-runner/setup-runner.sh` as a user with sudo and paste the UUID and token when asked. It installs podman and `forgejo-runner`, creates a `runner` user with rootless podman, and starts `forgejo-runner.service` at boot. Set `BUILD_DIR` to keep the cache somewhere other than `/home/runner/kernel-build`.
 
 Only this runner has the `kernel-builder` label, so the jobs never run anywhere else. If the PC is off, a started build waits in the queue until the runner connects.

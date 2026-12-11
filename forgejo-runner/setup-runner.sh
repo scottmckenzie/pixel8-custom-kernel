@@ -6,21 +6,20 @@
 #
 # Run from this directory as a user with sudo:
 #   ./setup-runner.sh
-# It asks for the repository's runner registration token
-# (repo Settings -> Actions -> Runners -> Create new runner).
+# First create the runner in Forgejo (repo Settings -> Actions -> Runners ->
+# Create new runner, named e.g. <hostname>-kernel-builder). The script asks
+# for the UUID and token Forgejo shows, and writes them into the runner config.
 #
 # Environment overrides:
 #   FORGEJO_URL     Forgejo instance (default https://forgejo.noizy.au)
 #   BUILD_DIR       Host directory for cached kernel trees, about 150 GB free
 #                   (default /home/runner/kernel-build)
-#   RUNNER_NAME     Runner name shown in Forgejo (default: <hostname>-kernel-builder)
 #   RUNNER_VERSION  forgejo-runner release (default 13.3.0)
 
 set -euo pipefail
 
 readonly FORGEJO_URL="${FORGEJO_URL:-https://forgejo.noizy.au}"
 readonly BUILD_DIR="${BUILD_DIR:-/home/runner/kernel-build}"
-readonly RUNNER_NAME="${RUNNER_NAME:-$(hostname -s)-kernel-builder}"
 readonly RUNNER_VERSION="${RUNNER_VERSION:-13.3.0}"
 readonly RUNNER_USER='runner'
 readonly RUNNER_HOME="/home/${RUNNER_USER}"
@@ -30,15 +29,6 @@ readonly SCRIPT_DIR
 
 err() {
   echo "[$(date +'%Y-%m-%dT%H:%M:%S%z')]: $*" >&2
-}
-
-#######################################
-# Runs a command as the runner user from its home directory.
-# Arguments:
-#   Command and arguments.
-#######################################
-as_runner() {
-  sudo -u "${RUNNER_USER}" -H bash -c 'cd ~ && "$@"' _ "$@"
 }
 
 install_packages() {
@@ -83,33 +73,41 @@ enable_podman_socket() {
   sudo systemctl --user -M "${RUNNER_USER}@" enable --now podman.socket
 }
 
+#######################################
+# Writes the runner config with this runner's connection to Forgejo.
+# Reuses the UUID and token from an existing config, otherwise asks for
+# the ones shown by Forgejo's "Create new runner".
+#######################################
 install_config() {
   local dest="${RUNNER_HOME}/runner-config.yml"
-  sed "s|@BUILD_DIR@|${BUILD_DIR}|g" "${SCRIPT_DIR}/runner-config.yml" \
-    | sudo tee "${dest}" >/dev/null
+  local uuid=''
+  local token=''
+
+  if sudo test -f "${dest}"; then
+    uuid="$(sudo sed -n 's/^ *uuid: *//p' "${dest}" | head -n 1)"
+    token="$(sudo sed -n 's/^ *token: *//p' "${dest}" | head -n 1)"
+  fi
+  if [[ -n "${uuid}" && -n "${token}" ]]; then
+    echo "Keeping the existing runner connection (UUID ${uuid})"
+  else
+    read -r -p "Runner UUID: " uuid
+    read -r -s -p "Runner token: " token
+    echo
+    if [[ ! "${uuid}" =~ ^[0-9a-f-]{36}$ || ! "${token}" =~ ^[0-9a-f]{40}$ ]]; then
+      err "Expected a 36-character UUID and a 40-character hex token"
+      exit 1
+    fi
+  fi
+
+  {
+    sed "s|@BUILD_DIR@|${BUILD_DIR}|g" "${SCRIPT_DIR}/runner-config.yml"
+    printf '\nserver:\n  connections:\n    forgejo:\n'
+    printf '      url: %s\n      uuid: %s\n      token: %s\n' \
+      "${FORGEJO_URL}" "${uuid}" "${token}"
+  } | sudo tee "${dest}" >/dev/null
   sudo chown "${RUNNER_USER}:${RUNNER_USER}" "${dest}"
-  sudo chmod 0640 "${dest}"
-}
-
-register_runner() {
-  local token
-
-  if sudo test -f "${RUNNER_HOME}/.runner"; then
-    echo "Runner already registered (${RUNNER_HOME}/.runner); skipping"
-    return
-  fi
-  read -r -s -p "Repository runner registration token: " token
-  echo
-  if [[ -z "${token}" ]]; then
-    err "No token given"
-    exit 1
-  fi
-  as_runner "${RUNNER_BIN}" register --no-interactive \
-    --config "${RUNNER_HOME}/runner-config.yml" \
-    --instance "${FORGEJO_URL}" \
-    --token "${token}" \
-    --name "${RUNNER_NAME}" \
-    --labels 'kernel-builder:docker://ghcr.io/catthehacker/ubuntu:act-24.04'
+  # Holds the runner token.
+  sudo chmod 0600 "${dest}"
 }
 
 install_service() {
@@ -132,7 +130,6 @@ main() {
   install_runner
   enable_podman_socket
   install_config
-  register_runner
   install_service
   echo "Done. Logs: journalctl -u forgejo-runner.service -f"
 }

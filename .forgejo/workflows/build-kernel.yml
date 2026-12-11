@@ -1,0 +1,192 @@
+# Forgejo-only copy of .github/workflows/build-kernel.yml for the self-hosted
+# runner set up by forgejo-runner/setup-runner.sh. GitHub ignores .forgejo/;
+# Forgejo uses .forgejo/workflows/ and ignores .github/workflows/ when this exists.
+#
+# Differences from the GitHub workflow:
+# - runs-on: kernel-builder, a label only the self-hosted build PC advertises.
+# - No "Maximize build space" step (it deletes system directories on the host).
+# - The kernel tree and Bazel output live on a persistent volume mounted at
+#   /build by the runner, so repo sync and the build are incremental.
+#   Local edits from the previous run are reset before syncing.
+# - --config=local lets Kleaf cache $OUT_DIR between builds.
+# - Artifacts use upload-artifact v3 (Forgejo does not support stock v4).
+name: Build Pixel kernel (self-hosted)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Device: shusky = Pixel 8 / 8 Pro, pantah = Pixel 7 / 7 Pro"
+        type: choice
+        options: [shusky, pantah]
+        default: shusky
+      kernel_source:
+        description: "google = AOSP Pixel kernel manifest; lineage = LineageOS gs-6.1 kernel manifest (for phones running LineageOS)"
+        type: choice
+        options: [google, lineage]
+        default: google
+      manifest_branch:
+        description: "Manifest branch (must match the Android release on your phone); blank = android-gs-<device>-6.1-android16 (google) or lineage-24.0 (lineage)"
+        required: false
+        default: ""
+      ksu_ref:
+        description: "KernelSU-Next setup.sh argument: blank = latest release, or dev / stable / vX.Y.Z"
+        required: false
+        default: ""
+      strict_kmi:
+        description: "Keep KMI symbol-list strict mode (untick if the build fails on KMI/ABI checks)"
+        type: boolean
+        default: true
+      clean:
+        description: "Delete the cached kernel tree and build output first (full sync and rebuild)"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: kernel-builder
+    timeout-minutes: 300
+
+    steps:
+      - name: Resolve device settings
+        run: |
+          case "${{ inputs.device }}" in
+            shusky) SOC=zuma ;;
+            pantah) SOC=gs201 ;;
+            *) echo "Unknown device: ${{ inputs.device }}"; exit 1 ;;
+          esac
+          case "${{ inputs.kernel_source }}" in
+            google)
+              MANIFEST_URL=https://android.googlesource.com/kernel/manifest
+              DEFAULT_BRANCH="android-gs-${{ inputs.device }}-6.1-android16"
+              KERNEL_DIR=aosp
+              SOURCE_FLAGS="--config=use_source_tree_aosp --download_prebuilt_gki_fips140=false"
+              ;;
+            lineage)
+              MANIFEST_URL=https://github.com/LineageOS/android_kernel_google_gs-6.1_manifest
+              DEFAULT_BRANCH=lineage-24.0
+              KERNEL_DIR=common/gki
+              SOURCE_FLAGS="--kernel_package=gki --nouse_prebuilt_kernel --nouse_prebuilt_fips140"
+              ;;
+            *) echo "Unknown kernel_source: ${{ inputs.kernel_source }}"; exit 1 ;;
+          esac
+          BRANCH="${{ inputs.manifest_branch }}"
+          [ -n "$BRANCH" ] || BRANCH="$DEFAULT_BRANCH"
+          # One cached tree per device + source; /build is the runner's persistent volume.
+          TREE="/build/${{ inputs.device }}-${{ inputs.kernel_source }}"
+          {
+            echo "DEVICE=${{ inputs.device }}"
+            echo "MANIFEST_URL=$MANIFEST_URL"
+            echo "MANIFEST_BRANCH=$BRANCH"
+            echo "TREE=$TREE"
+            echo "KERNEL_DIR=$TREE/$KERNEL_DIR"
+            echo "SOURCE_FLAGS=$SOURCE_FLAGS"
+            echo "DIST_TARGET=//private/devices/google/${{ inputs.device }}:${SOC}_${{ inputs.device }}_dist"
+            echo "DIST_DIR=$TREE/out/${{ inputs.device }}/dist"
+          } | tee -a "$GITHUB_ENV"
+
+      - name: Checkout this repo (configs + patches)
+        uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          path: overlay
+
+      - name: Install host tools
+        run: |
+          test -d /build || { echo "/build is not mounted: check the runner's container.options"; exit 1; }
+          apt-get update
+          apt-get install -y git curl python3 rsync
+          mkdir -p ~/bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
+          chmod +x ~/bin/repo
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+          git config --global user.name  "forgejo-actions"
+          git config --global user.email "actions@forgejo.invalid"
+          git config --global --add safe.directory '*'
+          df -h /build
+
+      - name: Sync Pixel kernel source
+        run: |
+          if [ "${{ inputs.clean }}" = "true" ]; then
+            echo "Removing cached tree $TREE"
+            rm -rf "$TREE"
+          fi
+          mkdir -p "$TREE" && cd "$TREE"
+          if [ -d .repo ]; then
+            # Undo the previous run's patches, KernelSU-Next setup and defconfig edits.
+            repo forall -c 'git reset -q --hard && git clean -fdq' || true
+            rm -rf "$KERNEL_DIR/KernelSU-Next"
+          fi
+          repo init --depth=1 -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH"
+          for i in 1 2 3; do
+            repo sync -c --no-tags --no-clone-bundle --force-sync -j"$(nproc)" && break
+            echo "repo sync failed (attempt $i), retrying..."; sleep 30
+          done
+          ls
+          echo "---- device.bazelrc files ----"
+          find private -name device.bazelrc -exec sh -c 'echo "== $1"; cat "$1"' _ {} \;
+
+      - name: Apply extra patches (e.g. Droidspaces GKI SYSVIPC kABI fix)
+        run: |
+          cd "$KERNEL_DIR"
+          shopt -s nullglob
+          for p in "$GITHUB_WORKSPACE"/overlay/patches/*.patch; do
+            echo "Applying $(basename "$p")"
+            patch -p1 --forward < "$p"
+          done
+
+      - name: Add KernelSU-Next
+        run: |
+          cd "$KERNEL_DIR"
+          curl -fLSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" \
+            | bash -s ${{ inputs.ksu_ref }}
+
+      - name: Apply Droidspaces + KSU config to gki_defconfig
+        run: |
+          DEFCONFIG="$KERNEL_DIR/arch/arm64/configs/gki_defconfig"
+          {
+            echo ""
+            echo "# ---- KernelSU-Next ----"
+            echo "CONFIG_KSU=y"
+            echo "# ---- Droidspaces ----"
+            grep -v '^\s*$' "$GITHUB_WORKSPACE/overlay/configs/droidspaces.config"
+          } >> "$DEFCONFIG"
+          tail -n 60 "$DEFCONFIG"
+          # See the GitHub workflow: appended options are never savedefconfig-canonical.
+          sed -i 's/check_defconfig//' "$KERNEL_DIR/build.config.gki"
+          grep -n "POST_DEFCONFIG_CMDS" "$KERNEL_DIR/build.config.gki" || true
+
+      - name: Build (Kleaf)
+        run: |
+          cd "$TREE"
+          if [ -d private/google-modules/.bms ] && [ ! -e private/google-modules/bms ]; then
+            ln -s .bms private/google-modules/bms
+          fi
+          EXTRA=""
+          if [ "${{ inputs.strict_kmi }}" != "true" ]; then
+            EXTRA="--nokmi_symbol_list_strict_mode"
+          fi
+          # Don't let a failed build leave the previous run's images in place.
+          rm -rf "$DIST_DIR"
+          tools/bazel run \
+            --config="$DEVICE" \
+            --config=fast \
+            --config=local \
+            $SOURCE_FLAGS \
+            --lto=thin \
+            $EXTRA \
+            "$DIST_TARGET"
+          echo "---- dist output ----"
+          ls -lh "$DIST_DIR"
+          df -h /build
+
+      - name: Upload images
+        uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3.2.1
+        with:
+          name: ${{ inputs.device }}-${{ inputs.kernel_source }}-kernel-${{ github.run_number }}
+          if-no-files-found: error
+          path: |
+            ${{ env.DIST_DIR }}/boot.img
+            ${{ env.DIST_DIR }}/dtbo.img
+            ${{ env.DIST_DIR }}/vendor_kernel_boot.img
+            ${{ env.DIST_DIR }}/vendor_dlkm.img
+            ${{ env.DIST_DIR }}/system_dlkm.img

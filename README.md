@@ -17,7 +17,7 @@ The repository consists of:
 
 ## Building
 
-The workflow runs only on GitHub Actions; no local build setup is required. It is triggered manually (`workflow_dispatch`) with the following inputs:
+The workflow runs on GitHub Actions; no local build setup is required. Builds can also run on your own PC through Forgejo; see [Self-hosted builds](#self-hosted-builds-forgejo). It is triggered manually (`workflow_dispatch`) with the following inputs:
 
 | Input             | Description                                                  | Default   |
 |-------------------|--------------------------------------------------------------|-----------|
@@ -96,3 +96,14 @@ fastboot reboot
 ```
 
 Note that the stock images must come from the factory image matching the installed Android build.
+
+## Self-hosted builds (Forgejo)
+
+A pull mirror of this repo on Forgejo runs `.forgejo/workflows/build-kernel.yml` on a self-hosted runner, so builds can use a faster local PC and keep the kernel tree and build cache between runs. It takes the same inputs as the GitHub workflow, plus `clean` (delete the cached tree and rebuild from scratch).
+
+Setup on the build PC (Ubuntu, x86_64, about 150 GB free for the cached trees):
+
+1. On Forgejo, open the mirror's Settings -> Actions -> Runners and create a registration token. Registering at repo level means the runner only takes this repo's jobs.
+2. Run `forgejo-runner/setup-runner.sh` as a user with sudo and paste the token when asked. It installs podman and `forgejo-runner`, creates a `runner` user with rootless podman, and starts `forgejo-runner.service` at boot. Set `BUILD_DIR` to keep the cache somewhere other than `/home/runner/kernel-build`.
+
+Only this runner has the `kernel-builder` label, so the jobs never run anywhere else. If the PC is off, a started build waits in the queue until the runner connects.

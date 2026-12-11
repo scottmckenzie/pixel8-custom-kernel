@@ -1,0 +1,37 @@
+# Forgejo Runner config for the self-hosted kernel build PC.
+# Installed to /home/runner/runner-config.yml by setup-runner.sh, which
+# replaces @BUILD_DIR@ with the host directory that holds the cached trees.
+# Keys left out keep the runner's defaults (see `forgejo-runner generate-config`).
+
+log:
+  level: info
+
+runner:
+  file: .runner
+  # One build at a time: a kernel build uses every core and most of the RAM.
+  capacity: 1
+  # Longer than the workflow's timeout-minutes (5 h).
+  timeout: 6h
+  # On `systemctl stop` (e.g. shutdown), give a running build a minute, then cancel it.
+  shutdown_timeout: 1m
+  fetch_timeout: 30s
+  fetch_interval: 5s
+  # Only jobs with `runs-on: kernel-builder` run here; nothing else uses this label.
+  labels:
+    - kernel-builder:docker://ghcr.io/catthehacker/ubuntu:act-24.04
+
+cache:
+  enabled: false
+
+container:
+  network: ""
+  # Bazel's linux-sandbox needs to create namespaces inside the job container.
+  privileged: true
+  # Persistent kernel trees and Bazel output, shared by every run.
+  options: "--volume @BUILD_DIR@:/build"
+  valid_volumes:
+    - "@BUILD_DIR@"
+  # Don't hand the podman socket to jobs. The runner itself finds podman via
+  # DOCKER_HOST, set in forgejo-runner.service.
+  docker_host: "-"
+  force_pull: false

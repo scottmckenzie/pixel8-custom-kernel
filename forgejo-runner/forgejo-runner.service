@@ -1,0 +1,23 @@
+# Based on contrib/forgejo-runner.service from forgejo/runner v13.3.0,
+# changed to use the runner user's rootless podman socket.
+# setup-runner.sh replaces @RUNNER_UID@.
+[Unit]
+Description=Forgejo Runner (kernel-builder)
+Documentation=https://forgejo.org/docs/latest/admin/actions/
+Wants=network-online.target
+After=network-online.target user@@RUNNER_UID@.service
+
+[Service]
+Environment=DOCKER_HOST=unix:///run/user/@RUNNER_UID@/podman/podman.sock
+Environment=XDG_RUNTIME_DIR=/run/user/@RUNNER_UID@
+ExecStart=/usr/local/bin/forgejo-runner daemon -c /home/runner/runner-config.yml
+ExecReload=/bin/kill -s HUP $MAINPID
+User=runner
+WorkingDirectory=/home/runner
+Restart=on-failure
+RestartSec=10
+# Matches runner.shutdown_timeout in runner-config.yml, plus margin.
+TimeoutStopSec=90
+
+[Install]
+WantedBy=multi-user.target

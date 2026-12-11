@@ -21,12 +21,24 @@ differ: Kleaf `--config`, dist target, and dist dir.
 - `patches/` holds patches applied with `patch -p1 --forward` inside `kernel/aosp`.
 
 ## Building
-- Builds run only on GitHub Actions; there is no local build setup. Trigger with
+- Builds run on GitHub Actions, or on a self-hosted PC through the Forgejo pull mirror
+  (see "Self-hosted builds" below). Trigger GitHub builds with
   `gh workflow run build-kernel.yml -f device=<shusky|pantah> [-f kernel_source=lineage] [-f manifest_branch=...] [-f ksu_ref=...] [-f strict_kmi=false]`,
   and check runs with `gh run list` / `gh run view --log-failed`.
 - `manifest_branch` must match the Android release on the phone. If it's blank, it defaults to
   `android-gs-<device>-6.1-android16` (google) or `lineage-24.0` (lineage). Pre-Android-16 pantah branches use 5.10, which the 6.1 patches don't fit.
 - Outputs are uploaded as artifacts: boot, dtbo, vendor_kernel_boot, vendor_dlkm, system_dlkm images.
+
+## Self-hosted builds (Forgejo)
+- Forgejo pull-mirrors this repo and runs `.forgejo/workflows/build-kernel.yml`; GitHub ignores
+  `.forgejo/`, and Forgejo ignores `.github/workflows/` because `.forgejo/workflows/` exists.
+  Keep the two workflows' build steps in sync when changing either.
+- Jobs use `runs-on: kernel-builder`, a label only the build PC's runner has. That runner is
+  registered to this repo only and is set up by `forgejo-runner/setup-runner.sh`.
+- The kernel tree for each device + source is kept in `/build/<device>-<source>` on the runner's
+  persistent volume, so repo sync and the Kleaf build (`--config=local`) are incremental.
+  Each run resets the previous run's edits first; the `clean` input starts from scratch.
+- The PC isn't always on: queued jobs wait until its runner connects.
 
 ## Gotchas
 - Only `patches/*.patch` is applied. The three `fix_sysvipc_kabi_*` files are alternative versions
